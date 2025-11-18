@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>簡易 3D 射擊遊戲</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            font-family: 'Inter', sans-serif;
+            background-color: #222;
+            color: #fff;
+            user-select: none;
+            cursor: default;
+        }
+        canvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+        }
+        #ui {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            text-align: center;
+            background-color: rgba(0, 0, 0, 0.7);
+            padding: 20px;
+            border-radius: 10px;
+            border: 2px solid #555;
+            display: flex;
+            flex-direction: column;
+            gap: 15px;
+            pointer-events: none; /* 防止UI遮擋滑鼠點擊 */
+        }
+        #game-info {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            font-size: 1.5em;
+            font-weight: bold;
+            color: #fff;
+            background-color: rgba(0, 0, 0, 0.5);
+            padding: 5px 10px;
+            border-radius: 5px;
+            display: flex;
+            gap: 20px;
+        }
+        #game-over-ui {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            text-align: center;
+            background-color: rgba(139, 0, 0, 0.8);
+            padding: 40px;
+            border-radius: 10px;
+            display: none;
+            flex-direction: column;
+            gap: 20px;
+        }
+        #game-over-ui h1 {
+            color: #fff;
+            font-size: 3em;
+            margin: 0;
+        }
+        h1 {
+            font-size: 2em;
+            margin: 0;
+        }
+        p {
+            margin: 0;
+            font-size: 1.1em;
+            line-height: 1.6;
+        }
+        .instructions {
+            font-weight: bold;
+            color: #aaa;
+        }
+        #crosshair {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            width: 10px;
+            height: 10px;
+            transform: translate(-50%, -50%);
+            pointer-events: none;
+            border: 1px solid white;
+            opacity: 0.8;
+            z-index: 10;
+        }
+        .hit-effect {
+            animation: hit-flash 0.5s ease-out;
+        }
+        @keyframes hit-flash {
+            0% { background-color: white; transform: scale(1.2); opacity: 1; }
+            100% { background-color: transparent; transform: scale(1); opacity: 0; }
+        }
+        #restart-button {
+            padding: 10px 20px;
+            font-size: 1.2em;
+            cursor: pointer;
+            border: none;
+            background-color: #007BFF;
+            color: white;
+            border-radius: 5px;
+            transition: background-color 0.3s ease;
+            pointer-events: auto; /* 啟用按鈕點擊 */
+        }
+        #restart-button:hover {
+            background-color: #0056b3;
+        }
+    </style>
+</head>
+<body>
+    <div id="ui">
+        <h1>簡易 3D 射擊遊戲</h1>
+        <p class="instructions">點擊開始遊戲並鎖定滑鼠</p>
+        <p>控制方式：</p>
+        <p>W: 後退</p>
+        <p>S: 前進</p>
+        <p>A, D: 左右移動</p>
+        <p>Shift: 衝刺</p>
+        <p>空白鍵: 跳躍</p>
+        <p>滑鼠移動: 瞄準</p>
+        <p>滑鼠左鍵: 射擊</p>
+    </div>
+    <div id="game-info">
+        <div>分數: <span id="score">0</span></div>
+        <div>血量: <span id="health">150</span></div> <!-- 初始血量顯示更新 -->
+    </div>
+    <div id="game-over-ui">
+        <h1>遊戲結束</h1>
+        <p id="final-score">最終分數: <span>0</span></p>
+        <button id="restart-button">重新開始</button>
+    </div>
+    <div id="crosshair"></div>
+
+    <script>
+        // 設定場景、相機和渲染器
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setClearColor(0x87ceeb); // 天空色
+        document.body.appendChild(renderer.domElement);
+
+        // 建立地面
+        const groundGeometry = new THREE.PlaneGeometry(100, 100);
+        const groundMaterial = new THREE.MeshStandardMaterial({ color: 0x8f8f8f });
+        const ground = new THREE.Mesh(groundGeometry, groundMaterial);
+        ground.rotation.x = -Math.PI / 2;
+        scene.add(ground);
+
+        // 遊戲狀態變數
+        let score = 0;
+        let playerHealth = 150; // 初始血量
+        let isGameStarted = false;
+        let isGameOver = false;
+        
+        // UI 元素
+        const ui = document.getElementById('ui');
+        const scoreElement = document.getElementById('score');
+        const healthElement = document.getElementById('health');
+        const gameOverUi = document.getElementById('game-over-ui');
+        const finalScoreElement = document.getElementById('final-score').querySelector('span');
+        const restartButton = document.getElementById('restart-button');
+        const crosshair = document.getElementById('crosshair');
+
+        // 建立目標方塊
+        const targets = [];
+        const boxMaterial = new THREE.MeshStandardMaterial({ color: 0xff0000 });
+        
+        // 函數：生成一批新的敵人
+        function spawnNewWave() {
+            // 清除現有敵人
+            targets.forEach(target => scene.remove(target));
+            targets.length = 0;
+
+            // 生成新的敵人
+            for (let i = 0; i < 10; i++) {
+                const boxGeometry = new THREE.BoxGeometry(1, 1, 1);
+                const box = new THREE.Mesh(boxGeometry, boxMaterial);
+                box.position.set(Math.random() * 20 - 10, 0.5, Math.random() * 20 - 10);
+                scene.add(box);
+                targets.push(box);
+            }
+        }
+        
+        // 光源
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
+        scene.add(ambientLight);
+        const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
+        directionalLight.position.set(5, 10, 7.5);
+        scene.add(directionalLight);
+
+        // 玩家視角控制
+        const pitchObject = new THREE.Object3D();
+        pitchObject.add(camera);
+        const yawObject = new THREE.Object3D();
+        yawObject.position.y = 1.7; // 玩家高度
+        yawObject.add(pitchObject);
+        scene.add(yawObject);
+
+        // 函數：開始遊戲
+        function startGame() {
+            isGameStarted = true;
+            isGameOver = false;
+            score = 0;
+            playerHealth = 150; // 重置玩家血量為 150
+            yawObject.position.set(0, 1.7, 0); // 重置玩家位置
+            scoreElement.innerText = score;
+            healthElement.innerText = playerHealth;
+            ui.style.display = 'none';
+            gameOverUi.style.display = 'none';
+            spawnNewWave();
+            
+            // 請求滑鼠鎖定
+            document.body.requestPointerLock().catch(e => {
+                console.warn("Pointer Lock Request Failed:", e.name, e.message);
+            });
+        }
+
+        // 點擊畫布開始遊戲
+        document.body.addEventListener('click', () => {
+            if (!isGameStarted && !isGameOver) {
+                startGame();
+            }
+        });
+
+        // 點擊重新開始按鈕
+        restartButton.addEventListener('click', () => {
+            startGame();
+        });
+
+        // 鎖定滑鼠事件
+        document.addEventListener('pointerlockchange', () => {
+            if (document.pointerLockElement === document.body) {
+                console.log('滑鼠已鎖定');
+            } else {
+                console.log('滑鼠已解鎖');
+                if (!isGameOver) {
+                    ui.style.display = 'flex';
+                }
+                isGameStarted = false;
+            }
+        });
+
+        // 玩家移動
+        const moveSpeed = 0.1;
+        const sprintSpeed = 0.2; // 衝刺速度
+        const jumpSpeed = 0.3; // 跳躍速度
+        const gravity = -0.015; // 重力
+        let velocityY = 0;
+        let isJumping = false;
+        const keys = { w: false, a: false, s: false, d: false, shift: false, space: false };
+
+        document.addEventListener('keydown', (event) => {
+            const key = event.key.toLowerCase();
+            if (keys.hasOwnProperty(key)) {
+                keys[key] = true;
+            }
+             if (event.key === 'Shift') {
+                keys.shift = true;
+            }
+            if (event.key === ' ') {
+                keys.space = true;
+            }
+        });
+
+        document.addEventListener('keyup', (event) => {
+            const key = event.key.toLowerCase();
+            if (keys.hasOwnProperty(key)) {
+                keys[key] = false;
+            }
+            if (event.key === 'Shift') {
+                keys.shift = false;
+            }
+            if (event.key === ' ') {
+                keys.space = false;
+            }
+        });
+        
+        // 滑鼠移動控制視角
+        document.addEventListener('mousemove', (event) => {
+            if (isGameStarted) {
+                const movementX = event.movementX || 0;
+                const movementY = event.movementY || 0;
+                yawObject.rotation.y -= movementX * 0.002;
+                pitchObject.rotation.x -= movementY * 0.002;
+                pitchObject.rotation.x = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, pitchObject.rotation.x));
+            }
+        });
+
+        // 射擊功能：使用 Raycaster
+        const raycaster = new THREE.Raycaster();
+        const mouse = new THREE.Vector2();
+
+        // 子彈軌跡管理
+        const bulletTrails = [];
+        const bulletTrailDuration = 50; // 軌跡顯示時間 (ms)
+
+        // 函數：繪製子彈軌跡
+        function drawBulletTrail() {
+            const startPoint = camera.position.clone();
+            const direction = new THREE.Vector3(0, 0, -1); // 攝影機局部坐標的向前方向
+            direction.applyQuaternion(camera.quaternion); // 轉換為世界坐標
+            
+            // 軌跡結束點，射程設定為 50 單位
+            const endPoint = startPoint.clone().add(direction.multiplyScalar(50));
+
+            const points = [];
+            points.push(startPoint);
+            points.push(endPoint);
+
+            const geometry = new THREE.BufferGeometry().setFromPoints(points);
+            // 使用 LineBasicMaterial 建立白色線條
+            const material = new THREE.LineBasicMaterial({ color: 0xffffff, linewidth: 2 });
+            const trail = new THREE.Line(geometry, material);
+
+            // 將軌跡添加到場景和管理陣列
+            scene.add(trail);
+            bulletTrails.push({ 
+                object: trail, 
+                creationTime: Date.now() 
+            });
+        }
+        
+        document.addEventListener('mousedown', (event) => {
+            if (isGameStarted && event.button === 0) { // 左鍵
+                // 1. 繪製子彈軌跡
+                drawBulletTrail();
+                
+                // 2. 設定 Raycaster 進行碰撞檢測
+                raycaster.setFromCamera(mouse, camera);
+                const intersects = raycaster.intersectObjects(targets);
+
+                if (intersects.length > 0) {
+                    const hitTarget = intersects[0].object;
+                    scene.remove(hitTarget);
+                    
+                    // 移除陣列中的目標
+                    const index = targets.indexOf(hitTarget);
+                    if (index > -1) {
+                        targets.splice(index, 1);
+                        score += 10;
+                        scoreElement.innerText = score;
+                    }
+
+                    // 檢查是否所有目標都已被擊中
+                    if (targets.length === 0) {
+                        spawnNewWave();
+                    }
+                    console.log('擊中目標！');
+                }
+            }
+        });
+
+        // 遊戲迴圈
+        const enemySpeed = 0.02;
+        const damageDistance = 1.5;
+        const enemyDamage = 10; // 怪物攻擊傷害
+
+        function animate() {
+            if (isGameOver) return;
+            
+            // 只有在遊戲開始時才更新遊戲邏輯
+            if (isGameStarted) {
+                requestAnimationFrame(animate);
+
+                // 玩家移動
+                const currentSpeed = keys.shift ? sprintSpeed : moveSpeed;
+                const forward = new THREE.Vector3();
+                yawObject.getWorldDirection(forward);
+                forward.y = 0;
+                forward.normalize();
+
+                const right = new THREE.Vector3();
+                right.crossVectors(yawObject.up, forward);
+
+                // 將 W 和 S 的邏輯對調
+                if (keys.s) yawObject.position.addScaledVector(forward, currentSpeed);
+                if (keys.w) yawObject.position.addScaledVector(forward, -currentSpeed);
+                if (keys.a) yawObject.position.addScaledVector(right, -currentSpeed);
+                if (keys.d) yawObject.position.addScaledVector(right, currentSpeed);
+
+                // 跳躍邏輯
+                if (keys.space && !isJumping) {
+                    isJumping = true;
+                    velocityY = jumpSpeed;
+                }
+                
+                if (isJumping) {
+                    velocityY += gravity;
+                    yawObject.position.y += velocityY;
+                    
+                    // 檢查是否著地
+                    if (yawObject.position.y <= 1.7) {
+                        yawObject.position.y = 1.7;
+                        isJumping = false;
+                        velocityY = 0;
+                    }
+                }
+                
+                // 子彈軌跡淡出和移除
+                const currentTime = Date.now();
+                for (let i = bulletTrails.length - 1; i >= 0; i--) {
+                    const trail = bulletTrails[i];
+                    const age = currentTime - trail.creationTime;
+
+                    if (age > bulletTrailDuration) {
+                        // 移除並清理 Three.js 資源
+                        scene.remove(trail.object);
+                        trail.object.geometry.dispose();
+                        trail.object.material.dispose();
+                        bulletTrails.splice(i, 1);
+                    }
+                }
+
+                // 敵人移動邏輯與傷害
+                const playerPosition = yawObject.position;
+                targets.forEach(target => {
+                    const enemyPosition = target.position;
+                    const direction = new THREE.Vector3().subVectors(playerPosition, enemyPosition).normalize();
+                    target.position.addScaledVector(direction, enemySpeed);
+
+                    // 檢查是否造成傷害
+                    if (enemyPosition.distanceTo(playerPosition) < damageDistance) {
+                        playerHealth -= enemyDamage;
+                        healthElement.innerText = Math.max(0, playerHealth);
+                        
+                        if (playerHealth <= 0) {
+                            console.log("玩家被擊中！遊戲結束");
+                            isGameOver = true;
+                            isGameStarted = false; // 遊戲結束
+                            gameOverUi.style.display = 'flex';
+                            finalScoreElement.innerText = score;
+                            document.exitPointerLock();
+                        }
+                    }
+                });
+
+            } else {
+                 // 遊戲未開始時也需要保持渲染
+                 requestAnimationFrame(animate);
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        // 視窗大小改變時更新渲染器
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // 啟動遊戲迴圈
+        window.onload = function() {
+            animate();
+        }
+    </script>
+</body>
+</html>
